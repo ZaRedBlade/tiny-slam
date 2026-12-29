@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tiny-slam"
+version = "0.1.0"
+description = "Occupancy-grid mapping and planning for a 2D lidar, standard library only."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Adham Elzorkani"}]
+keywords = ["robotics", "slam", "occupancy-grid", "lidar", "path-planning"]
+
+[project.scripts]
+tinyslam = "tinyslam.cli:main"
+
+[tool.setuptools]
+packages = ["tinyslam"]
