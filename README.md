@@ -38,6 +38,20 @@ Options: `--scene room|corridor`, `--resolution` (metres per cell, default 0.05)
 per sweep, `--noise` (range noise sigma in metres, default 0), `--scale` (pixel repeat in the
 PNG), `--json` for a machine-readable summary.
 
+Plan a route through the map it just built:
+
+```bash
+python3 -m tinyslam plan --scene room --start 1.2,1.2 --goal 6.5,5.0 --radius 0.15 --out route.png
+```
+
+```
+scene room, robot radius 0.15 m
+route from 1.2,1.2 to 6.5,5.0: 108 cells, 6.94 m
+map with the route drawn written to route.png
+```
+
+![A planned route through the mapped room](docs/room-route.png)
+
 ## How the mapping works
 
 Each cell stores **log-odds**, not a probability. A beam that ends in a cell adds `+0.85`
@@ -55,6 +69,20 @@ The world is made of straight wall segments, and a beam's range is the nearest i
 with any of them. The scan is a `Pose` plus a tuple of beam angles and ranges, so a real
 sensor's sweep can replace the simulated one without touching the mapper.
 
+## How the planning works
+
+The robot is not a point, so before searching, every occupied cell blocks a disc of the robot
+radius around itself. That is a cheap configuration-space expansion: exact for a circular
+robot, and it narrows every doorway by exactly the robot's width, which is the honest cost of
+having a body. With `--radius 0` you get the raw map back.
+
+A* then runs on the 8-connected grid with unit cost for a step and sqrt(2) for a diagonal, and
+the octile distance as the heuristic, which is admissible for those costs, so the first time
+the goal leaves the queue the path is optimal. A diagonal step is refused when both cells
+beside it are blocked: without that rule the planner happily cuts a corner through a wall
+corner that the robot cannot fit through, which is the classic way to get a path that looks
+fine on screen and fails on the floor.
+
 ## What is simplified, and why
 
 - **The world is 2D.** Walls are infinitely thin line segments. Real walls have thickness,
@@ -66,6 +94,9 @@ sensor's sweep can replace the simulated one without touching the mapper.
   mixed pixels at edges, no reflectance dependence.
 - **Poses are given, not estimated.** The demo drives a straight line of poses. That is dead
   reckoning with zero error, which is not what a robot has.
+- **The planner ignores the robot's heading.** It is a holonomic path, not a drivable
+  trajectory: no turning radius, no acceleration limit, no time dimension. Something like a
+  differential-drive robot needs the path smoothed and then followed by a controller.
 - **No loop closure and no map maintenance.** Cells never decay, so a moved chair stays an
   obstacle forever in the map.
 
@@ -75,15 +106,16 @@ sensor's sweep can replace the simulated one without touching the mapper.
 python3 -m unittest discover -v
 ```
 
-45 tests, all hermetic: ray-segment intersection geometry, the voxel traversal, log-odds
+58 tests, all hermetic: ray-segment intersection geometry, the voxel traversal, log-odds
 arithmetic and its clamping, classification thresholds, a single beam marking exactly the
-cells it should, evidence accumulating over repeated sweeps, and the PNG encoder's header and
-pixel values.
+cells it should, evidence accumulating over repeated sweeps, the PNG encoder's header and
+pixel values, obstacle inflation, A* on an empty grid, around a wall and through a single gap,
+no route through a sealed wall, no corner cutting, and path length in metres.
 
 ## Next
 
-1. A* on the inflated grid, with the route drawn into the map.
-2. Odometry plus ICP scan matching, so the poses come from the scans.
-3. Real data: a CSV of `angle,range` rows from an ESP32 or an RPLIDAR sweep.
+1. Odometry plus ICP scan matching, so the poses come from the scans instead of the demo.
+2. Real data: a CSV of `angle,range` rows from an ESP32 or an RPLIDAR sweep.
+3. Replanning as the map changes, which is what makes it useful on a moving robot.
 
 MIT licensed.

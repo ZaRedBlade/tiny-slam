@@ -169,13 +169,15 @@ def bresenham(x0: int, y0: int, x1: int, y1: int) -> list[tuple[int, int]]:
             y += sy
 
 
-def to_png(grid: OccupancyGrid, scale: int = 1) -> bytes:
+def to_png(grid: OccupancyGrid, scale: int = 1, path: list[tuple[int, int]] | None = None) -> bytes:
     """Render the grid as an 8-bit greyscale PNG: free white, occupied black, unknown grey.
 
     `scale` repeats each cell into an n x n block. A 5 cm grid over a small room is only a
     couple of hundred pixels wide, which is correct and unreadable; the block repeat is
-    nearest-neighbour scaling without a resampling library.
+    nearest-neighbour scaling without a resampling library. A planned `path` is drawn in
+    mid-grey so it reads against both the black walls and the white free space.
     """
+    on_path = set(path or [])
     if scale < 1:
         raise ValueError("scale must be 1 or more")
     rows = []
@@ -183,7 +185,10 @@ def to_png(grid: OccupancyGrid, scale: int = 1) -> bytes:
         row = bytearray()
         for cx in range(grid.width):
             kind = grid.classify(cx, cy)
-            row.extend(bytes([255 if kind == FREE else 0 if kind == OCCUPIED else 127]) * scale)
+            shade = 255 if kind == FREE else 0 if kind == OCCUPIED else 127
+            if (cx, cy) in on_path:
+                shade = 150
+            row.extend(bytes([shade]) * scale)
         for _ in range(scale):
             rows.append(bytes(row))
     return encode_png(grid.width * scale, grid.height * scale, rows)
