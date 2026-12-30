@@ -8,9 +8,9 @@ outside the Python standard library.
 That is a 8 x 6 m room with a doorway, mapped from six simulated lidar sweeps at 5 cm per
 cell. White is free space, black is an obstacle, grey is a cell no beam reached.
 
-**Status, honestly:** today this is occupancy mapping with the poses handed to it. Scan
-matching that estimates the poses from the scans themselves is the next commit, and until
-that lands the "S" in the name is a plan rather than a claim.
+**Status, honestly:** the poses now come from the data, but only because odometry proposes them
+and ICP corrects them. There is no loop closure and no global optimisation, so this is scan
+matching, not a full SLAM system: drift is corrected locally and never eliminated.
 
 ## Why this exists
 
@@ -52,6 +52,23 @@ map with the route drawn written to route.png
 
 ![A planned route through the mapped room](docs/room-route.png)
 
+Map it while estimating the poses, with odometry as the prior and ICP as the correction:
+
+```bash
+python3 -m tinyslam slam --scene room --odom-noise 0.12 --out slam.png
+```
+
+```
+scene room: 6 sweeps, 360 beams
+  sweep 1: odometry off by 0.031 m, after ICP 0.005 m (12 iterations, rms 0.068)
+  sweep 3: odometry off by 0.122 m, after ICP 0.021 m (19 iterations, rms 0.049)
+  sweep 5: odometry off by 0.207 m, after ICP 0.026 m (16 iterations, rms 0.053)
+mean error: odometry 0.084 m, with ICP 0.016 m
+```
+
+That is the honest way to show a matcher working: the simulation knows the true pose, so the
+error is measured, not asserted.
+
 ## How the mapping works
 
 Each cell stores **log-odds**, not a probability. A beam that ends in a cell adds `+0.85`
@@ -83,6 +100,26 @@ beside it are blocked: without that rule the planner happily cuts a corner throu
 corner that the robot cannot fit through, which is the classic way to get a path that looks
 fine on screen and fails on the floor.
 
+## How the poses are estimated
+
+Wheel odometry integrates motion and accumulates error without bound, so it makes a good guess
+and a bad estimate. ICP takes that guess and aligns the new sweep to the map built so far:
+match every point to its nearest neighbour, solve the rigid transform that best explains those
+pairs, apply it, repeat until the transform stops moving. In 2D the transform has a closed
+form (atan2 of the summed cross and dot products), which is why this is cheap enough to run
+every sweep.
+
+Two things about it are worth knowing, and both are in the code as limits rather than
+footnotes:
+
+- **It needs a prior.** From a guess half a metre out, ICP converges onto the wrong wall and
+  reports a small residual while doing it. Odometry is not a convenience here, it is what
+  keeps the matcher in the right basin.
+- **A plain rectangle is a degenerate world to align scans in.** Sliding along a flat wall
+  costs almost nothing, so the matcher has no reason to prefer the true translation. The room
+  scene has an interior pillar for exactly this reason, and the first version of this command,
+  without the pillar, made the estimate worse than the odometry it started from.
+
 ## What is simplified, and why
 
 - **The world is 2D.** Walls are infinitely thin line segments. Real walls have thickness,
@@ -92,8 +129,9 @@ fine on screen and fails on the floor.
   cone returns the nearest surface inside it, which is why real maps show walls slightly
   thicker than they are. `--noise` adds range noise but nothing else: no dropouts, no
   mixed pixels at edges, no reflectance dependence.
-- **Poses are given, not estimated.** The demo drives a straight line of poses. That is dead
-  reckoning with zero error, which is not what a robot has.
+- **Poses are estimated, but only locally.** Odometry plus ICP corrects drift between
+  consecutive sweeps. Nothing closes a loop, nothing optimises the trajectory as a whole, and
+  the map is not used to re-localise. Drive a circuit and the end will not meet the start.
 - **The planner ignores the robot's heading.** It is a holonomic path, not a drivable
   trajectory: no turning radius, no acceleration limit, no time dimension. Something like a
   differential-drive robot needs the path smoothed and then followed by a controller.
@@ -106,16 +144,19 @@ fine on screen and fails on the floor.
 python3 -m unittest discover -v
 ```
 
-58 tests, all hermetic: ray-segment intersection geometry, the voxel traversal, log-odds
+70 tests, all hermetic: ray-segment intersection geometry, the voxel traversal, log-odds
 arithmetic and its clamping, classification thresholds, a single beam marking exactly the
 cells it should, evidence accumulating over repeated sweeps, the PNG encoder's header and
 pixel values, obstacle inflation, A* on an empty grid, around a wall and through a single gap,
-no route through a sealed wall, no corner cutting, and path length in metres.
+no route through a sealed wall, no corner cutting, path length in metres, the rigid-transform
+closed form on translations and rotations, ICP recovering a known offset from a good prior,
+ICP refusing to converge on scans with nothing in common, and odometry's nominal step and
+seeded noise.
 
 ## Next
 
-1. Odometry plus ICP scan matching, so the poses come from the scans instead of the demo.
-2. Real data: a CSV of `angle,range` rows from an ESP32 or an RPLIDAR sweep.
+1. Real data: a CSV of `angle,range` rows from an ESP32 or an RPLIDAR sweep.
+2. Loop closure, which is what turns scan matching into mapping that stays consistent.
 3. Replanning as the map changes, which is what makes it useful on a moving robot.
 
 MIT licensed.

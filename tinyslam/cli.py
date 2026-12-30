@@ -9,13 +9,15 @@ import sys
 
 from . import __version__
 from .grid import OccupancyGrid, to_png
+from .icp import match, transform
+from .odometry import Odometry
 from .plan import astar, blocked_cells, path_length
-from .world import Pose, corridor, room, sweep
+from .world import Pose, Scan, corridor, room, sweep
 
 
 def scene_by_name(name: str):
     if name == "room":
-        return room(8.0, 6.0, door_at=5.5)
+        return room(8.0, 6.0, door_at=5.5, pillar=True)
     if name == "corridor":
         return corridor(10.0, 2.0)
     raise SystemExit(f"unknown scene {name!r}, try room or corridor")
@@ -75,6 +77,16 @@ def main(argv: list[str] | None = None) -> int:
     planner.add_argument("--beams", type=int, default=360, help="rays per sweep")
     planner.add_argument("--scale", type=int, default=4, help="pixel repeat per cell in the PNG")
     planner.add_argument("--json", action="store_true", help="print the summary as JSON")
+
+    slam = sub.add_parser("slam", help="map the scene while estimating the poses with ICP")
+    slam.add_argument("--scene", default="room", choices=["room", "corridor"])
+    slam.add_argument("--out", default="slam.png", help="PNG to write")
+    slam.add_argument("--resolution", type=float, default=0.05, help="metres per cell")
+    slam.add_argument("--beams", type=int, default=360, help="rays per sweep")
+    slam.add_argument("--odom-noise", type=float, default=0.12,
+                      help="odometry error per step, metres, 1 sigma")
+    slam.add_argument("--scale", type=int, default=4, help="pixel repeat per cell in the PNG")
+    slam.add_argument("--json", action="store_true", help="print the summary as JSON")
     parser.add_argument("--version", action="version", version=f"tinyslam {__version__}")
     args = parser.parse_args(argv)
 
@@ -84,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "plan":
         return run_plan(args, parser)
+    if args.command == "slam":
+        return run_slam(args, parser)
 
     grid, sweeps = build_grid(args.scene, args.resolution, args.beams, args.noise)
 
@@ -145,6 +159,62 @@ def run_plan(args, parser) -> int:
         print(f"scene {args.scene}, robot radius {args.radius} m")
         print(f"route from {args.start} to {args.goal}: {len(path)} cells, {length:.2f} m")
         print(f"map with the route drawn written to {args.out}")
+    return 0
+
+
+def run_slam(args, parser) -> int:
+    """Map while estimating poses: odometry proposes, ICP corrects, ground truth keeps us honest."""
+    world = scene_by_name(args.scene)
+    poses = path_for_scene(args.scene)
+    span_x, span_y = (10.0, 2.0) if args.scene == "corridor" else (8.0, 6.0)
+    grid = OccupancyGrid(width=int(math.ceil(span_x / args.resolution)) + 1,
+                         height=int(math.ceil(span_y / args.resolution)) + 1,
+                         resolution=args.resolution)
+
+    odom = Odometry(step_forward=poses[1].x - poses[0].x, sigma_forward=args.odom_noise, seed=7)
+    estimate = poses[0]
+    map_points: list[tuple[float, float]] = []
+    rows = []
+    for index, truth in enumerate(poses):
+        scan = sweep(world, truth, beams=args.beams, seed=1)
+        points = scan.local_points()
+        if index:
+            prior = odom.next_pose(estimate)
+            before = math.hypot(prior.x - truth.x, prior.y - truth.y)
+            result = match(points, map_points, initial=prior)
+            estimate = result.pose
+            after = math.hypot(estimate.x - truth.x, estimate.y - truth.y)
+            rows.append({"sweep": index, "odom_error_m": round(before, 3),
+                         "icp_error_m": round(after, 3), "iterations": result.iterations,
+                         "converged": result.converged, "rms": round(result.rms_error, 4)})
+        grid.integrate(Scan(estimate, scan.angles, scan.ranges, scan.max_range))
+        map_points.extend(transform(points, estimate)[::2])  # every other point keeps it quick
+
+    with open(args.out, "wb") as fh:
+        fh.write(to_png(grid, scale=args.scale))
+
+    odom_mean = sum(r["odom_error_m"] for r in rows) / len(rows)
+    icp_mean = sum(r["icp_error_m"] for r in rows) / len(rows)
+    summary = {
+        "scene": args.scene,
+        "sweeps": len(poses),
+        "odom_mean_error_m": round(odom_mean, 3),
+        "icp_mean_error_m": round(icp_mean, 3),
+        "icp_worst_error_m": round(max(r["icp_error_m"] for r in rows), 3),
+        "all_converged": all(r["converged"] for r in rows),
+        "out": args.out,
+        "per_sweep": rows,
+    }
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(f"scene {args.scene}: {len(poses)} sweeps, {args.beams} beams")
+        for row in rows:
+            print(f"  sweep {row['sweep']}: odometry off by {row['odom_error_m']:.3f} m, "
+                  f"after ICP {row['icp_error_m']:.3f} m "
+                  f"({row['iterations']} iterations, rms {row['rms']:.3f})")
+        print(f"mean error: odometry {odom_mean:.3f} m, with ICP {icp_mean:.3f} m")
+        print(f"map written to {args.out}")
     return 0
 
 

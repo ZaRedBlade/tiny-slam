@@ -74,11 +74,20 @@ class World:
         return best
 
 
-def room(width: float = 8.0, height: float = 6.0, door_at: float | None = None) -> World:
-    """A rectangular room, optionally with a doorway gap in the middle of the top wall."""
+def room(width: float = 8.0, height: float = 6.0, door_at: float | None = None,
+         pillar: bool = False) -> World:
+    """A rectangular room, optionally with a doorway and an interior pillar.
+
+    The pillar matters for scan matching rather than for looks: a plain rectangle is a
+    degenerate world to align scans in, because sliding along a flat wall costs almost nothing,
+    so the matching has no reason to prefer the true translation. A box in the middle gives the
+    scan real geometry to lock onto.
+    """
     world = World()
     if door_at is None:
         world.add_box(0.0, 0.0, width, height)
+        if pillar:
+            world.add_box(3.4, 2.4, 4.0, 4.2)
         return world
     gap = 1.0
     half = gap / 2.0
@@ -87,6 +96,8 @@ def room(width: float = 8.0, height: float = 6.0, door_at: float | None = None) 
     world.add_wall(width, height, door_at + half, height)
     world.add_wall(door_at - half, height, 0.0, height)
     world.add_wall(0.0, height, 0.0, 0.0)
+    if pillar:
+        world.add_box(3.4, 2.4, 4.0, 4.2)
     return world
 
 
@@ -105,6 +116,11 @@ class Scan:
     angles: tuple[float, ...]
     ranges: tuple[float, ...]
     max_range: float
+
+    def local_points(self) -> list[tuple[float, float]]:
+        """Beam endpoints in the sensor's own frame, which is what a matcher works from."""
+        return [(r * math.cos(a), r * math.sin(a))
+                for a, r in zip(self.angles, self.ranges) if r < self.max_range]
 
     def points(self) -> list[tuple[float, float]]:
         """Beam endpoints in world coordinates, for the beams that hit something."""
